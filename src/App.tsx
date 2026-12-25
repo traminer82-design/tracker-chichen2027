@@ -96,9 +96,6 @@ type OrderLine = {
   quantity: number;
   unit: OrderUnit;
   category: Category;
-  ordered?: boolean; // riga già ordinata dallo chef (scorrimento verso sinistra)
-  orderedAtSec?: number;
-  orderedByName?: string;
 };
 type Order = {
   id: string;
@@ -431,8 +428,13 @@ export default function App() {
         setOrdersError('');
 
         // Il cuoco viene avvisato quando lo chef segna "Ordinato" (suono + banner + notifica).
+        const nowSec = Math.floor(Date.now() / 1000);
         const justOrdered = list.filter(
-          (o) => prevStatus.current.get(o.id) === 'inviata' && o.status === 'ordinata' && !o.pending,
+          (o) =>
+            o.status === 'ordinata' &&
+            !o.pending &&
+            (prevStatus.current.get(o.id) === 'inviata' ||
+              (!prevStatus.current.has(o.id) && !!o.orderedAt && nowSec - o.orderedAt.seconds < 120)),
         );
         prevStatus.current = new Map(list.map((o) => [o.id, o.status]));
         if (!meChef && initialOrdersLoaded.current && justOrdered.length > 0) {
@@ -1715,16 +1717,14 @@ function sentLabel(t?: TS | null): string {
   return dayStr(d) === dayStr(new Date()) ? hm : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${hm}`;
 }
 
-// Riga che si può far scorrere verso sinistra (solo chef) per segnarla come Ordinata / annullare.
+// Riga che si trascina a sinistra o a destra (solo chef) per segnare quel singolo prodotto come Ordinato.
 function SwipeRow({
   enabled,
-  ordered,
   onSwipe,
   className,
   children,
 }: {
   enabled: boolean;
-  ordered: boolean;
   onSwipe: () => void;
   className: string;
   children: ReactNode;
@@ -1753,7 +1753,7 @@ function SwipeRow({
           dx > 0 ? 'justify-start' : 'justify-end'
         }`}
       >
-        {ordered ? 'Annulla' : 'Ordinato ✓'}
+        Ordinato ✓
       </div>
       <div
         className={`relative select-none bg-white ${className}`}
@@ -1802,12 +1802,12 @@ function OrderCard({
   onSave,
   onDelete,
   onRepeat,
-  onLineOrdered,
+  onOrderLine,
 }: {
   o: Order;
   isChef: boolean;
   mine: boolean;
-  onLineOrdered: (o: Order, idx: number, value: boolean) => void;
+  onOrderLine: (o: Order, idx: number) => void;
   onChange: (o: Order, to: OrderStatus) => void;
   onSave: (o: Order, lines: OrderLine[], note: string, supplier: string) => void;
   onDelete: (o: Order) => void;
@@ -1869,25 +1869,16 @@ function OrderCard({
         <ul className="mb-2 divide-y divide-ink/5">
           {o.lines.map((l, idx) => {
             const cat = CATEGORIES.find((c) => c.id === l.category);
-            const lineDone = !!l.ordered && o.status === 'inviata';
             return (
               <SwipeRow
                 key={idx}
                 enabled={isChef && o.status === 'inviata'}
-                ordered={lineDone}
-                onSwipe={() => onLineOrdered(o, idx, !l.ordered)}
+                onSwipe={() => onOrderLine(o, idx)}
                 className="flex items-center gap-2 py-2 text-base"
               >
                 <span>{cat?.emoji}</span>
-                <span className={`flex-1 font-medium ${lineDone ? 'line-through opacity-50' : ''}`}>
-                  {l.name}
-                </span>
-                {lineDone && (
-                  <span className="rounded-full bg-basil/15 px-2 py-0.5 text-xs font-bold text-basil">
-                    Ordinato
-                  </span>
-                )}
-                <span className={`font-bold tabular-nums ${lineDone ? 'opacity-50' : ''}`}>
+                <span className="flex-1 font-medium">{l.name}</span>
+                <span className="font-bold tabular-nums">
                   {l.quantity} {UNIT_LABEL[l.unit] ?? l.unit}
                 </span>
               </SwipeRow>
@@ -2444,37 +2435,38 @@ function OrdersSection({
     });
   }
 
-  // Scorri a sinistra su un prodotto: lo segna come ordinato. Se sono tutti ordinati, la richiesta passa in "Ordinato".
-  function setLineOrdered(o: Order, idx: number, value: boolean) {
+  // Trascina un prodotto: esce da "Da ordinare" e finisce come richiesta a sé nella scheda "Ordinato".
+  function orderLine(o: Order, idx: number) {
     if (!isChef || o.status !== 'inviata') return;
-    const prevLines = o.lines;
-    const name = o.lines[idx]?.name ?? 'Prodotto';
-    const nowSec = Math.floor(Date.now() / 1000);
-    const lines = o.lines.map((l, i) => {
-      if (i !== idx) return l;
-      if (value) return { ...l, ordered: true, orderedAtSec: nowSec, orderedByName: currentUser.name };
-      const rest = { ...l };
-      delete rest.ordered;
-      delete rest.orderedAtSec;
-      delete rest.orderedByName;
-      return rest;
-    });
-    const completes = value && lines.every((l) => l.ordered);
-    const patch = completes
-      ? { lines, ...statusPatch('inviata', 'ordinata', currentUser) }
-      : { lines, updatedAt: serverTimestamp() };
-    updateDoc(doc(db, 'orders', o.id), patch).catch(failToast);
+    const line = o.lines[idx];
+    if (!line) return;
+    const remaining = o.lines.filter((_, i) => i !== idx);
+    const base = {
+      operatorId: o.operatorId,
+      operatorName: o.operatorName,
+      note: o.note,
+      supplier: o.supplier,
+      tags: o.tags,
+      createdAt: o.createdAt ?? serverTimestamp(),
+    };
+    const origRef = doc(db, 'orders', o.id);
+    const newRef = doc(ordersCol);
+    const batch = writeBatch(db);
+    batch.set(newRef, { ...base, lines: [line], ...statusPatch('inviata', 'ordinata', currentUser) });
+    if (remaining.length === 0) batch.delete(origRef);
+    else batch.update(origRef, { lines: remaining, updatedAt: serverTimestamp() });
+    batch.commit().catch(failToast);
     setSnack({
-      text: value
-        ? completes
-          ? `${name}: ordinato. Richiesta di ${o.operatorName} completata`
-          : `${name}: ordinato`
-        : `${name}: di nuovo da ordinare`,
+      text: `${line.name}: ordinato`,
       undo: () => {
-        const back = completes
-          ? { lines: prevLines, ...statusPatch('ordinata', 'inviata', currentUser) }
-          : { lines: prevLines, updatedAt: serverTimestamp() };
-        updateDoc(doc(db, 'orders', o.id), back).catch(failToast);
+        const b = writeBatch(db);
+        b.delete(newRef);
+        if (remaining.length === 0) {
+          b.set(origRef, { ...base, lines: o.lines, status: 'inviata', updatedAt: serverTimestamp() });
+        } else {
+          b.update(origRef, { lines: o.lines, updatedAt: serverTimestamp() });
+        }
+        b.commit().catch(failToast);
         setSnack(null);
       },
     });
@@ -2550,11 +2542,7 @@ function OrdersSection({
     const ts = (t?: TS | null) => (t ? t.seconds : Number.MAX_SAFE_INTEGER);
     const rows = [...visible]
       .sort((a, b) => ts(a.createdAt) - ts(b.createdAt))
-      .flatMap((o) =>
-        o.lines
-          .map((l, i) => ({ key: `${o.id}-${i}`, o, l, i, day: workDayOf(o.createdAt) }))
-          .filter((r) => !r.l.ordered),
-      );
+      .flatMap((o) => o.lines.map((l, i) => ({ key: `${o.id}-${i}`, o, l, i, day: workDayOf(o.createdAt) })));
     const groups = new Map<string, typeof rows>();
     rows.forEach((r) => {
       const k = r.day <= today ? today : r.day;
@@ -2569,7 +2557,6 @@ function OrdersSection({
     const m = new Map<string, { name: string; unit: OrderUnit; qty: number; supplier: string; cooks: Set<string> }>();
     todayVisible.forEach((o) =>
       o.lines.forEach((l) => {
-        if (l.ordered) return;
         const k = `${o.supplier.trim().toLowerCase()}|${l.name.trim().toLowerCase()}|${l.unit}`;
         const cur = m.get(k) ?? { name: l.name, unit: l.unit, qty: 0, supplier: o.supplier, cooks: new Set<string>() };
         cur.qty += l.quantity;
@@ -2605,27 +2592,17 @@ function OrdersSection({
     const mk = (st: OrderStatus) => {
       const m = new Map<string, StockEntry>();
       orders
-        .filter((o) => o.status === 'inviata' || o.status === 'ordinata')
+        .filter((o) => o.status === st)
         .forEach((o) =>
           o.lines.forEach((l) => {
-            // Una riga è "ordinata" se lo è tutta la richiesta oppure se lo chef l'ha fatta scorrere.
-            const lineOrdered = o.status === 'ordinata' || !!l.ordered;
-            if ((st === 'ordinata') !== lineOrdered) return;
             const k = `${l.name.trim().toLowerCase()}|${l.unit}`;
             const cur = m.get(k) ?? { name: l.name, unit: l.unit, qty: 0, cooks: [], at: null, by: '' };
             cur.qty += l.quantity;
             if (!cur.cooks.includes(o.operatorName)) cur.cooks.push(o.operatorName);
-            const t: TS | null | undefined =
-              st !== 'ordinata'
-                ? o.createdAt
-                : o.status === 'ordinata'
-                  ? o.orderedAt
-                  : l.orderedAtSec
-                    ? { seconds: l.orderedAtSec }
-                    : null;
+            const t = st === 'ordinata' ? o.orderedAt : o.createdAt;
             if (t && (!cur.at || t.seconds > cur.at.seconds)) {
               cur.at = t;
-              if (st === 'ordinata') cur.by = (o.status === 'ordinata' ? o.orderedByName : l.orderedByName) ?? '';
+              if (st === 'ordinata') cur.by = o.orderedByName ?? '';
             }
             m.set(k, cur);
           }),
@@ -3094,7 +3071,7 @@ function OrdersSection({
         ) : isChef && statusTab === 'inviata' && unified ? (
           <div className="space-y-4">
             <p className="px-1 text-xs text-ink/50">
-              Scorri un prodotto di lato (a sinistra o a destra) per segnarlo come ordinato.
+              Trascina un prodotto a sinistra o a destra per spostarlo in Ordinato.
             </p>
             {unifiedGroups.map(([day, rows]) => (
               <div key={day} className="rounded-2xl bg-white p-3 ring-1 ring-ink/10">
@@ -3111,8 +3088,7 @@ function OrdersSection({
                     <SwipeRow
                       key={key}
                       enabled={isChef}
-                      ordered={false}
-                      onSwipe={() => setLineOrdered(o, i, true)}
+                      onSwipe={() => orderLine(o, i)}
                       className="flex items-start gap-3 py-2.5"
                     >
                       <div className="min-w-0 flex-1">
@@ -3148,7 +3124,7 @@ function OrdersSection({
                 isChef={isChef}
                 mine={o.operatorId === currentUser.id}
                 onChange={changeStatus}
-                onLineOrdered={setLineOrdered}
+                onOrderLine={orderLine}
                 onSave={saveEdit}
                 onDelete={deleteOrder}
                 onRepeat={repeatOrder}
