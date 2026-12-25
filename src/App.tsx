@@ -1717,79 +1717,33 @@ function sentLabel(t?: TS | null): string {
   return dayStr(d) === dayStr(new Date()) ? hm : `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${hm}`;
 }
 
-// Riga che si trascina a sinistra o a destra (solo chef) per segnare quel singolo prodotto come Ordinato.
-function SwipeRow({
+// Riga toccabile (solo chef): un tap sul prodotto lo segna come Ordinato, come la spunta nella Scaletta.
+function TapRow({
   enabled,
-  onSwipe,
+  onTap,
   className,
   children,
 }: {
   enabled: boolean;
-  onSwipe: () => void;
+  onTap: () => void;
   className: string;
   children: ReactNode;
 }) {
-  const [dx, setDx] = useState(0);
-  const [dragging, setDragging] = useState(false);
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const dxRef = useRef(0);
-  const isDrag = useRef(false);
-
-  function reset() {
-    start.current = null;
-    isDrag.current = false;
-    dxRef.current = 0;
-    setDragging(false);
-    setDx(0);
-  }
-
   if (!enabled) return <li className={className}>{children}</li>;
-
   return (
-    <li className="relative overflow-hidden">
-      <div
-        aria-hidden
-        className={`absolute inset-0 flex items-center bg-basil px-4 text-sm font-bold text-white ${
-          dx > 0 ? 'justify-start' : 'justify-end'
-        }`}
+    <li>
+      <button
+        type="button"
+        onClick={onTap}
+        aria-label="Segna come ordinato"
+        className={`w-full text-left active:bg-basil/10 ${className}`}
       >
-        Ordinato ✓
-      </div>
-      <div
-        className={`relative select-none bg-white ${className}`}
-        style={{
-          transform: `translateX(${dx}px)`,
-          transition: dragging ? 'none' : 'transform 0.2s',
-          touchAction: 'pan-y',
-        }}
-        onPointerDown={(e) => {
-          start.current = { x: e.clientX, y: e.clientY };
-          isDrag.current = false;
-        }}
-        onPointerMove={(e) => {
-          if (!start.current) return;
-          const mx = e.clientX - start.current.x;
-          const my = e.clientY - start.current.y;
-          if (!isDrag.current) {
-            if (Math.abs(mx) > 10 && Math.abs(mx) > Math.abs(my)) {
-              isDrag.current = true;
-              setDragging(true);
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } else return;
-          }
-          const v = Math.max(-140, Math.min(140, mx));
-          dxRef.current = v;
-          setDx(v);
-        }}
-        onPointerUp={() => {
-          const fire = isDrag.current && Math.abs(dxRef.current) >= 80;
-          reset();
-          if (fire) onSwipe();
-        }}
-        onPointerCancel={reset}
-      >
+        <span
+          aria-hidden
+          className="mt-0.5 size-7 shrink-0 rounded-full border-2 border-ink/25"
+        />
         {children}
-      </div>
+      </button>
     </li>
   );
 }
@@ -1870,10 +1824,10 @@ function OrderCard({
           {o.lines.map((l, idx) => {
             const cat = CATEGORIES.find((c) => c.id === l.category);
             return (
-              <SwipeRow
+              <TapRow
                 key={idx}
                 enabled={isChef && o.status === 'inviata'}
-                onSwipe={() => onOrderLine(o, idx)}
+                onTap={() => onOrderLine(o, idx)}
                 className="flex items-center gap-2 py-2 text-base"
               >
                 <span>{cat?.emoji}</span>
@@ -1881,7 +1835,7 @@ function OrderCard({
                 <span className="font-bold tabular-nums">
                   {l.quantity} {UNIT_LABEL[l.unit] ?? l.unit}
                 </span>
-              </SwipeRow>
+              </TapRow>
             );
           })}
         </ul>
@@ -2435,7 +2389,7 @@ function OrdersSection({
     });
   }
 
-  // Trascina un prodotto: esce da "Da ordinare" e finisce come richiesta a sé nella scheda "Ordinato".
+  // Tocca un prodotto: esce da "Da ordinare" e finisce come richiesta a sé nella scheda "Ordinato".
   function orderLine(o: Order, idx: number) {
     if (!isChef || o.status !== 'inviata') return;
     const line = o.lines[idx];
@@ -3071,7 +3025,7 @@ function OrdersSection({
         ) : isChef && statusTab === 'inviata' && unified ? (
           <div className="space-y-4">
             <p className="px-1 text-xs text-ink/50">
-              Trascina un prodotto a sinistra o a destra per spostarlo in Ordinato.
+              Tocca un prodotto per spostarlo in Ordinato.
             </p>
             {unifiedGroups.map(([day, rows]) => (
               <div key={day} className="rounded-2xl bg-white p-3 ring-1 ring-ink/10">
@@ -3085,10 +3039,10 @@ function OrdersSection({
                 </h3>
                 <ul className="mt-1 divide-y divide-ink/5">
                   {rows.map(({ key, o, l, i }) => (
-                    <SwipeRow
+                    <TapRow
                       key={key}
                       enabled={isChef}
-                      onSwipe={() => orderLine(o, i)}
+                      onTap={() => orderLine(o, i)}
                       className="flex items-start gap-3 py-2.5"
                     >
                       <div className="min-w-0 flex-1">
@@ -3109,7 +3063,7 @@ function OrdersSection({
                       <span className="shrink-0 font-bold tabular-nums">
                         {Number(l.quantity.toFixed(2))} {UNIT_LABEL[l.unit]}
                       </span>
-                    </SwipeRow>
+                    </TapRow>
                   ))}
                 </ul>
               </div>
