@@ -1749,7 +1749,9 @@ function SwipeRow({
     <li className="relative overflow-hidden">
       <div
         aria-hidden
-        className="absolute inset-0 flex items-center justify-end bg-basil px-4 text-sm font-bold text-white"
+        className={`absolute inset-0 flex items-center bg-basil px-4 text-sm font-bold text-white ${
+          dx > 0 ? 'justify-start' : 'justify-end'
+        }`}
       >
         {ordered ? 'Annulla' : 'Ordinato ✓'}
       </div>
@@ -1775,12 +1777,12 @@ function SwipeRow({
               e.currentTarget.setPointerCapture(e.pointerId);
             } else return;
           }
-          const v = Math.max(-140, Math.min(0, mx));
+          const v = Math.max(-140, Math.min(140, mx));
           dxRef.current = v;
           setDx(v);
         }}
         onPointerUp={() => {
-          const fire = isDrag.current && dxRef.current <= -80;
+          const fire = isDrag.current && Math.abs(dxRef.current) >= 80;
           reset();
           if (fire) onSwipe();
         }}
@@ -3092,7 +3094,7 @@ function OrdersSection({
         ) : isChef && statusTab === 'inviata' && unified ? (
           <div className="space-y-4">
             <p className="px-1 text-xs text-ink/50">
-              Scorri un prodotto verso sinistra per segnarlo come ordinato.
+              Scorri un prodotto di lato (a sinistra o a destra) per segnarlo come ordinato.
             </p>
             {unifiedGroups.map(([day, rows]) => (
               <div key={day} className="rounded-2xl bg-white p-3 ring-1 ring-ink/10">
